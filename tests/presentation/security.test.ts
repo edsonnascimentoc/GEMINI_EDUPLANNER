@@ -14,6 +14,7 @@ import { createApp } from "../../src/presentation/http/app.js";
 import { createGlobalErrorHandler } from "../../src/presentation/middlewares/global-error-handler.js";
 import { traceIdMiddleware } from "../../src/presentation/middlewares/trace-id.js";
 import { validateBody } from "../../src/presentation/middlewares/request-validation.js";
+import { InMemoryPedagogicalService } from "../../src/infrastructure/pedagogy/in-memory-pedagogical-service.js";
 
 const testLogger: ILoggerService = {
   info: () => undefined,
@@ -177,4 +178,86 @@ test("security headers are applied to HTTP responses", async () => {
   assert.equal(response.status, 200);
   assert.ok(response.headers.get("x-content-type-options"));
   assert.ok(response.headers.get("x-frame-options"));
+});
+
+test("UC01 starts a diagnostic and UC02 enforces RN02", async () => {
+  const pedagogicalService = new InMemoryPedagogicalService();
+  const app = express();
+  app.use(traceIdMiddleware);
+  app.use(express.json());
+  const pedagogicalServer = createServer(
+    createApp(
+      {
+        database: async () => ({ database: true, timescaledb: true }),
+        redis: async () => undefined,
+      },
+      testLogger,
+      undefined,
+      pedagogicalService,
+    ),
+  );
+  await new Promise<void>((resolve) =>
+    pedagogicalServer.listen(0, "127.0.0.1", resolve),
+  );
+
+  try {
+    const address = pedagogicalServer.address() as AddressInfo;
+    const startResponse = await fetch(
+      `http://127.0.0.1:${address.port}/api/v1/avaliacoes/diagnostico`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          matriculaId: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+          disciplina: "Matematica",
+          anoEscolar: "5º Ano EF",
+        }),
+      },
+    );
+    const assessment = (await startResponse.json()) as {
+      avaliacaoId: string;
+      status: string;
+      percentualPreenchimento: number;
+    };
+
+    assert.equal(startResponse.status, 201);
+    assert.equal(assessment.status, "EM_ANDAMENTO");
+    assert.equal(assessment.percentualPreenchimento, 0);
+
+    const blockedResponse = await fetch(
+      `http://127.0.0.1:${address.port}/api/v1/swot/gerar`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ avaliacaoId: assessment.avaliacaoId }),
+      },
+    );
+    assert.equal(blockedResponse.status, 422);
+
+    pedagogicalService.registerAnswers(assessment.avaliacaoId, [
+      { codigoBNCC: "EF05MA01", correta: true },
+      { codigoBNCC: "EF05MA03", correta: false },
+    ]);
+
+    const swotResponse = await fetch(
+      `http://127.0.0.1:${address.port}/api/v1/swot/gerar`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ avaliacaoId: assessment.avaliacaoId }),
+      },
+    );
+    const swot = (await swotResponse.json()) as {
+      matrizId: string;
+      itensSwot: Array<{ dimensao: string }>;
+    };
+
+    assert.equal(swotResponse.status, 200);
+    assert.ok(swot.matrizId);
+    assert.equal(swot.itensSwot.length, 2);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      pedagogicalServer.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
 });
