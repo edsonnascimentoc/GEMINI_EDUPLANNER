@@ -12,6 +12,11 @@ import {
   createAuthenticationMiddleware,
   requireRoles,
 } from "../middlewares/authentication.js";
+import type { IPedagogicalService } from "../../application/interfaces/pedagogical-services.js";
+import { InMemoryPedagogicalService } from "../../infrastructure/pedagogy/in-memory-pedagogical-service.js";
+import { z } from "zod";
+import { validateBody } from "../middlewares/request-validation.js";
+import type { RequestHandler } from "express";
 
 export interface SecurityOptions {
   tokenVerifier: ITokenVerifier;
@@ -23,6 +28,7 @@ export function createApp(
   checks: ReadinessChecks,
   logger: ILoggerService,
   security?: SecurityOptions,
+  pedagogicalService: IPedagogicalService = new InMemoryPedagogicalService(),
 ) {
   const app = express();
 
@@ -65,6 +71,55 @@ export function createApp(
     next();
   });
   app.use(createHealthRouter(checks, logger));
+  const pedagogicalAuthorization: RequestHandler[] = security
+    ? [
+        createAuthenticationMiddleware(security.tokenVerifier),
+        requireRoles("ROLE_PROFESSOR", "ROLE_COORDENADOR"),
+      ]
+    : [];
+
+  app.post(
+    "/api/v1/avaliacoes/diagnostico",
+    ...pedagogicalAuthorization,
+    validateBody(
+      z.object({
+        matriculaId: z.string().uuid(),
+        disciplina: z.string().trim().min(1),
+        anoEscolar: z.string().trim().min(1),
+      }),
+    ),
+    async (req, res, next) => {
+      try {
+        const result = await pedagogicalService.iniciarAvaliacao(
+          req.body.matriculaId,
+          req.body.disciplina,
+          req.body.anoEscolar,
+        );
+        res.status(201).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
+  app.post(
+    "/api/v1/swot/gerar",
+    ...pedagogicalAuthorization,
+    validateBody(
+      z.object({
+        avaliacaoId: z.string().uuid(),
+      }),
+    ),
+    async (req, res, next) => {
+      try {
+        const result = await pedagogicalService.gerarSwot(req.body.avaliacaoId);
+        res.status(200).json(result);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   if (security) {
     app.get(
       "/api/v1/me",
